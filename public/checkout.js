@@ -1,5 +1,6 @@
 const configKey = 'checkoutGatewayConfig';
 const params = new URLSearchParams(location.search);
+const fragment = new URLSearchParams(location.hash.slice(1));
 
 const walletMeta = {
   bkash: { label: 'bKash', tone: 'pink', icon: 'bK', action: 'Send Money' },
@@ -8,10 +9,6 @@ const walletMeta = {
   upay: { label: 'Upay', tone: 'yellow', icon: 'Up', action: 'Payment' },
   bank: { label: 'Bank', tone: 'blue', icon: 'Bk', action: 'Transfer' },
   other: { label: 'Wallet', tone: 'green', icon: 'Pay', action: 'Payment' }
-};
-
-const domainReceiverFallbacks = {
-  'easyschool.live': '01790071328'
 };
 
 const fields = {
@@ -50,7 +47,8 @@ const steps = {
   instructions: document.getElementById('stepInstructions'),
   waiting: document.getElementById('stepWaiting'),
   success: document.getElementById('stepSuccess'),
-  failed: document.getElementById('stepFailed')
+  failed: document.getElementById('stepFailed'),
+  pending: document.getElementById('stepPending')
 };
 
 let selectedWallet = null;
@@ -60,15 +58,18 @@ let countdownTimer = null;
 let countdown = 120;
 let remoteWallets = [];
 let lastPendingReason = '';
+let activeRequestId = '';
+let activeConfig = null;
 
 document.getElementById('checkoutConfigForm').addEventListener('submit', (event) => {
   event.preventDefault();
   saveConfig();
 });
-document.getElementById('methodNextBtn').addEventListener('click', () => showStep('phone'));
+document.getElementById('methodNextBtn').addEventListener('click', () => { if (selectedWallet?.number) showStep('phone'); });
+document.getElementById('checkAgainBtn').addEventListener('click', () => { if (activeRequestId && activeConfig) { showStep('waiting'); startCountdown(); pollStatus(activeRequestId, activeConfig); } });
 document.getElementById('phoneBackBtn').addEventListener('click', () => showStep('methods'));
 document.getElementById('phoneNextBtn').addEventListener('click', () => {
-  if (!normalizePhone(fields.payerNumber.value)) return alert('Enter the sender wallet number');
+  if (!/^01[3-9][0-9]{8}$/.test(normalizePhone(fields.payerNumber.value))) return alert('Enter the sender wallet number');
   fields.payerNumber.value = normalizePhone(fields.payerNumber.value);
   updateInstructionCopy();
   showStep('instructions');
@@ -89,7 +90,7 @@ function boot() {
   const stored = readConfig();
   const queryConfig = {
     endpoint: params.get('endpoint') || params.get('verify_endpoint'),
-    apiKey: params.get('api_key') || params.get('apiKey'),
+    apiKey: fragment.get('api_key') || params.get('api_key') || params.get('apiKey'),
     domain: params.get('domain'),
     orderId: params.get('order_id') || params.get('orderId'),
     sellerName: params.get('seller_name') || params.get('sellerName'),
@@ -99,8 +100,17 @@ function boot() {
     returnUrl: params.get('callback') || params.get('return_url') || params.get('returnUrl')
   };
 
-  fields.endpoint.value = queryConfig.endpoint || stored.endpoint || '/api/merchant/verify';
-  fields.apiKey.value = queryConfig.apiKey || stored.apiKey || '';
+  fields.endpoint.value = '/api/merchant/verify';
+  fields.apiKey.value = queryConfig.apiKey || '';
+  // Never persist the merchant key in a customer browser or send it to another endpoint.
+  localStorage.removeItem(configKey);
+  if (queryConfig.apiKey) {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete('api_key');
+    cleanUrl.searchParams.delete('apiKey');
+    cleanUrl.hash = '';
+    history.replaceState(null, '', cleanUrl);
+  }
   fields.domain.value = normalizeDomain(queryConfig.domain || stored.domain || '');
   fields.orderId.value = queryConfig.orderId || `ORDER-${Date.now().toString().slice(-6)}`;
   fields.sellerName.value = queryConfig.sellerName || stored.sellerName || '';
@@ -120,39 +130,21 @@ function boot() {
   });
 }
 
-function receiverFallback() {
-  const domain = normalizeDomain(fields.domain.value || params.get('domain'));
-  return normalizePhone(params.get('receiver_number') || params.get('receiverNumber') || params.get('merchant_number') || params.get('merchantNumber') || domainReceiverFallbacks[domain] || '');
-}
-
 function walletOptions() {
-  if (remoteWallets.length) return remoteWallets;
-  const rawMethods = (params.get('methods') || params.get('payment_methods') || params.get('paymentMethods') || params.get('payment_method') || params.get('paymentMethod') || 'bkash')
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-  const receiver = receiverFallback();
-  return rawMethods.map((provider, index) => {
-    const meta = walletMeta[provider] || walletMeta.other;
-    return {
-      id: `${provider}-${index}`,
-      provider,
-      number: normalizePhone(params.get(`${provider}_number`) || receiver),
-      ...meta
-    };
-  });
+  return remoteWallets;
 }
 
 function renderWallets() {
   const wallets = walletOptions();
   selectedWallet = wallets[0] || { provider: 'bkash', number: '', ...walletMeta.bkash };
-  ui.walletGrid.innerHTML = wallets.map((wallet, index) => `
+  document.getElementById('methodNextBtn').disabled = !selectedWallet?.number;
+  ui.walletGrid.innerHTML = wallets.length ? wallets.map((wallet, index) => `
     <button type="button" class="gateway-wallet-option ${index === 0 ? 'active' : ''}" data-wallet="${wallet.id}">
       <span class="wallet-icon ${wallet.tone}">${wallet.icon}</span>
       <strong>${escapeHtml(wallet.label)}</strong>
       <small>${escapeHtml(wallet.number || 'Number from merchant portal')}</small>
     </button>
-  `).join('');
+  `).join('') : '<p class="muted">No verified merchant wallet is available. Do not send money.</p>';
   ui.walletGrid.querySelectorAll('button').forEach((button) => {
     button.addEventListener('click', () => {
       selectedWallet = wallets.find((wallet) => wallet.id === button.dataset.wallet) || selectedWallet;
@@ -196,20 +188,20 @@ async function fetchMerchantConfig() {
     }
 
     const methods = Array.isArray(data.paymentMethods) ? data.paymentMethods : [data.walletProvider || 'bkash'];
-    const receiver = normalizePhone(data.walletNumber || data.receiverNumber || receiverFallback());
+    const receiver = normalizePhone(data.walletNumber || '');
     remoteWallets = methods.map((providerName, index) => {
       const provider = String(providerName || 'bkash').toLowerCase();
       const meta = walletMeta[provider] || walletMeta.other;
       const number = provider === String(data.walletProvider || '').toLowerCase()
-        ? (data.walletNumber || data.receiverNumber || params.get(`${provider}_number`) || receiver)
-        : (params.get(`${provider}_number`) || receiver);
+        ? receiver
+        : '';
       return {
         id: `${provider}-remote-${index}`,
         provider,
         number: normalizePhone(number),
         ...meta
       };
-    });
+    }).filter(wallet => wallet.number);
     fields.domain.value = data.domain || domain;
     if (!fields.sellerName.value && data.merchantName) fields.sellerName.value = data.merchantName;
     renderWallets();
@@ -243,7 +235,7 @@ async function submitPayment() {
     return fail('Sender number, order ID, and valid amount are required.');
   }
   if (!selectedWallet?.number) {
-    return fail('Merchant receiver number is not configured. Add the brand wallet number in GatewayFlow portal or pass receiverNumber to GatewayWidget.open().');
+    return fail('Merchant receiver number is not configured. Add the brand wallet number in GatewayFlow portal before requesting a payment.');
   }
 
   const payload = {
@@ -287,6 +279,8 @@ async function submitPayment() {
       payerNumber,
       message: data.message || 'Waiting for matching Android SMS.'
     });
+    activeRequestId = requestId;
+    activeConfig = config;
     pollStatus(requestId, config);
   } catch (error) {
     fail(error.message || 'Gateway request failed.');
@@ -327,7 +321,7 @@ function pollStatus(requestId, config) {
       
       if (pollAttempt >= maxAttempts) {
         const detail = lastPendingReason ? ` ${lastPendingReason}` : '';
-        fail(`No matching Android SMS arrived within 5 minutes. (${pollAttempt} poll attempts made)${detail}`);
+        pending(`Confirmation has not arrived yet. Do not pay again.${detail}`);
         return;
       }
     } catch (error) {
@@ -340,7 +334,7 @@ function pollStatus(requestId, config) {
       });
 
       if (consecutiveFailures > maxRetries) {
-        fail(`Network error after ${consecutiveFailures} attempts. Payment cancelled.`);
+        pending('Unable to check payment status. Keep your receipt and check again.');
         return;
       }
     }
@@ -378,6 +372,14 @@ function schedulePopupClose() {
   }, 900);
 }
 
+function pending(message) {
+  clearTimers();
+  document.getElementById('pendingText').textContent = message;
+  document.getElementById('checkAgainBtn').disabled = !activeRequestId;
+  showStep('pending');
+  notifyParent({ type: 'payment_status', status: 'pending_sms', requestId: activeRequestId, orderId: fields.orderId.value, message });
+}
+
 function fail(message) {
   clearTimers();
   ui.failedText.textContent = message;
@@ -392,7 +394,7 @@ function startCountdown() {
   countdownTimer = setInterval(() => {
     countdown -= 1;
     ui.countdownText.textContent = `${Math.floor(countdown / 60)}:${String(countdown % 60).padStart(2, '0')}`;
-    if (countdown <= 0) fail('No matching Android SMS arrived within 5 minutes.');
+    if (countdown <= 0) pending('Confirmation has not arrived yet. Do not pay again.');
   }, 1000);
 }
 
@@ -403,7 +405,7 @@ function clearTimers() {
 
 function saveConfig() {
   const config = {
-    endpoint: fields.endpoint.value.trim() || '/api/merchant/verify',
+    endpoint: '/api/merchant/verify',
     apiKey: fields.apiKey.value.trim(),
     domain: normalizeDomain(fields.domain.value),
     amount: fields.amount.value,
@@ -415,13 +417,12 @@ function saveConfig() {
     return null;
   }
   fields.domain.value = config.domain;
-  localStorage.setItem(configKey, JSON.stringify(config));
-  ui.configMessage.textContent = 'Gateway config saved.';
+  ui.configMessage.textContent = 'Gateway configuration ready.';
   return config;
 }
 
 function readConfig() {
-  try { return JSON.parse(localStorage.getItem(configKey) || '{}'); } catch { return {}; }
+  return {};
 }
 
 function showStep(name) {
@@ -453,7 +454,13 @@ function redirectReturn(status, data) {
 }
 
 function notifyParent(message) {
-  try { window.opener && window.opener.postMessage(message, '*'); } catch {}
+  try {
+    const rawOrigin = fragment.get('opener_origin');
+    const origin = new URL(rawOrigin || fields.returnUrl.value);
+    if (normalizeDomain(origin.hostname) === normalizeDomain(fields.domain.value) && ['https:', 'http:'].includes(origin.protocol)) {
+      window.opener?.postMessage(message, origin.origin);
+    }
+  } catch {}
 }
 
 async function copyText(text) {

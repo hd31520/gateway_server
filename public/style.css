@@ -798,3 +798,27 @@ th {
     grid-template-columns: 1fr;
   }
 }
+
+/* Hosted checkout uses the same restrained design as the merchant portal. */
+.gateway-checkout-page { background: #f0f3f2; color: #17242a; }
+.gateway-popup-card { background: #fff; border-color: #d8e1de; box-shadow: 0 10px 36px #162d3020; }
+.gateway-browserbar { background: #f4f6f5; color: #31534a; border-color: #d8e1de; padding: 16px; }
+.gateway-popup-head { background: #fff; border-bottom: 1px solid #d8e1de; align-items: center; }
+.gateway-popup-head h1, .gateway-result h2 { color: #17242a; }
+.gateway-popup-head > strong, .gateway-result strong { color: #086962; font-variant-numeric: tabular-nums; }
+.gateway-popup-card .muted, .gateway-wallet-option small, .gateway-result p { color: #52636a; }
+.gateway-popup-step label { color: #17242a; }
+.gateway-popup-step input { background: #fff; color: #17242a; border-color: #cbd5d1; }
+.gateway-wallet-option { background: #fff; color: #17242a; border-color: #cbd5d1; }
+.gateway-wallet-option.active, .gateway-wallet-option:hover { background: #eef7f3; border-color: #168377; }
+.gateway-receiver-box { background: #f3f7f5; border-color: #cbded6; }
+.gateway-receiver-box strong { color: #086962; }
+.gateway-tutorial div { background: #f4f6f7; color: #17242a; }
+.gateway-tutorial b { background: #086962; }
+.gateway-popup-card button:focus-visible, .gateway-popup-card input:focus-visible { outline: 3px solid #168377; outline-offset: 2px; }
+.gateway-popup-card button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 480px) {
+  .gateway-popup-shell { padding: 10px; }
+  .gateway-popup-head, .gateway-popup-step { padding: 16px; }
+  .gateway-popup-head > strong { font-size: 20px; }
+}

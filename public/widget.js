@@ -86,7 +86,7 @@
     const callback = opts.callback || '';
     const url = new URL('/checkout.html', GATEWAY_ORIGIN);
     url.searchParams.set('amount', amount);
-    url.searchParams.set('api_key', validation.apiKey);
+    url.hash = new URLSearchParams({ api_key: validation.apiKey, opener_origin: location.origin }).toString();
     url.searchParams.set('domain', validation.domain);
     if (callback) url.searchParams.set('callback', callback);
 

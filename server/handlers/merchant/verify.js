@@ -7,6 +7,7 @@ import {
   ownerPaymentFilter,
   paymentTimeWindow,
   pendingMatchesPayment,
+  verificationBelongsToOrder,
   upsertPendingMerchantVerification,
   unwrapMongoResult
 } from '../_merchant_verification.js';
@@ -106,11 +107,10 @@ export default async function handler(req, res) {
       ? await db.collection('payment_verifications').findOne({ transaction_id: transactionId })
       : null;
     if (existing) {
-      const sameWebsite = String(existing.websiteId) === String(website._id);
-      if (sameWebsite && Number(existing.amount) === amount) {
+      if (verificationBelongsToOrder(existing, website, amount, orderId)) {
         return res.status(200).json({
           success: true,
-          status: 'already_verified',
+          status: existing.status === 'verified' && existing.paymentId ? 'already_verified' : 'manual_accepted',
           verification: {
             id: String(existing._id),
             transaction_id: existing.transaction_id,
@@ -118,6 +118,7 @@ export default async function handler(req, res) {
             payer_number: existing.payer_number || '',
             amount: existing.amount,
             order_id: existing.order_id || null,
+            status: existing.status,
             verifiedAt: existing.createdAt
           }
         });
@@ -127,7 +128,7 @@ export default async function handler(req, res) {
     }
 
     const conflictingPending = transactionId
-      ? await findConflictingPendingMerchantVerification(db, website, transactionId, amount)
+      ? await findConflictingPendingMerchantVerification(db, website, transactionId, amount, orderId)
       : null;
     if (conflictingPending) {
       return res.status(409).json({ success: false, error: 'This payment reference is already waiting for another verification' });
@@ -360,6 +361,7 @@ export default async function handler(req, res) {
         payer_number: payerNumber,
         amount,
         order_id: orderId || null,
+        status: 'verified',
         verifiedAt: now
       }
     });
@@ -419,6 +421,8 @@ async function handleMerchantStatus(req, res) {
     }
 
     if (wantsConfig) {
+      if (!isWebsiteActive(website)) return res.status(402).json({ success: false, error: 'Merchant subscription is inactive' });
+      if (!website.walletNumber || !website.walletProvider) return res.status(503).json({ success: false, error: 'Merchant payment account is not configured' });
       return res.status(200).json({
         success: true,
         domain: website.domain,

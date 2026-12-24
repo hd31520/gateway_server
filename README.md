@@ -199,3 +199,18 @@ https://YOUR-VERCEL-PROJECT.vercel.app/api/merchant/verify
 - Keep merchant verification on the merchant server when possible; browser checkout demos expose website API keys.
 - Merchant verification should ideally be called from the merchant server, not public browser JavaScript.
 - Make sure users consent to SMS access and data forwarding.
+
+### Karkhana Manager integration
+
+Use the server-to-server merchant verification API. Fetch wallet configuration
+with GET /api/merchant/verify?config=1&domain=karkhana.shop and the merchant
+X-API-Key header. Submit the transaction ID, authoritative amount and a stable
+unique order ID with POST /api/merchant/verify. Accept only SMS-verified
+responses whose transaction, amount and order match the local checkout.
+Pending SMS is not a failed payment; check the original request or receipt again.
+The unauthenticated prototype /api/payment/gateway/* is retired (HTTP 410).
+
+The legacy hosted widget still requires a merchant key in the browser; use a
+backend-only integration for production, as Karkhana does. The widget now puts
+the key in a URL fragment rather than the request URL and does not persist it,
+but a public checkout should ultimately use a short-lived checkout token.
