@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>GatewayFlow Checkout</title>
   <link rel="stylesheet" href="/style.css" />
@@ -10,8 +11,7 @@
   <main class="gateway-popup-shell">
     <section class="gateway-popup-card" aria-live="polite">
       <div class="gateway-browserbar">
-        <span></span><span></span><span></span>
-        <strong>Secured by GatewayFlow</strong>
+        <strong>GatewayFlow checkout</strong>
       </div>
 
       <header class="gateway-popup-head">
@@ -24,7 +24,7 @@
       </header>
 
       <section id="stepMethods" class="gateway-popup-step">
-        <p class="muted">Choose the payment system enabled for this brand.</p>
+        <p class="muted">Choose your payment method. Pay in your own wallet app.</p>
         <div id="walletGrid" class="gateway-wallet-grid"></div>
         <button id="methodNextBtn" type="button">Continue</button>
       </section>
@@ -51,14 +51,21 @@
           <div><b>3</b><span id="tutorialThree">GatewayFlow Android matches sender number, amount, and SMS receive time.</span></div>
         </div>
         <button id="paidBtn" type="button">I have paid</button>
-        <small class="muted">The popup waits up to 2 minutes for Android SMS server confirmation.</small>
+        <small class="muted">We check for payment confirmation for up to five minutes. Keep your receipt.</small>
       </section>
 
       <section id="stepWaiting" class="gateway-result hidden">
-        <span class="gateway-beep">BEEP</span>
-        <h2>Waiting for Android SMS</h2>
-        <p id="waitingText">Android listener is checking the sender number and exact amount.</p>
-        <strong id="countdownText">2:00</strong>
+        <span class="gateway-beep" aria-hidden="true">…</span>
+        <h2>Checking your payment</h2>
+        <p id="waitingText">Waiting for a matching payment SMS.</p>
+        <strong id="countdownText">5:00</strong>
+      </section>
+
+      <section id="stepPending" class="gateway-result hidden">
+        <span aria-hidden="true">…</span>
+        <h2>Payment pending</h2>
+        <p id="pendingText">Waiting for confirmation. Do not pay again.</p>
+        <button id="checkAgainBtn" type="button">Check status</button>
       </section>
 
       <section id="stepSuccess" class="gateway-result success hidden">
@@ -71,7 +78,7 @@
       <section id="stepFailed" class="gateway-result failed hidden">
         <span>!</span>
         <h2>Payment Failed</h2>
-        <p id="failedText">No matching SMS arrived within 2 minutes.</p>
+        <p id="failedText">Unable to complete verification. Keep your payment receipt.</p>
         <button id="tryAgainBtn" type="button">Try Again</button>
       </section>
 

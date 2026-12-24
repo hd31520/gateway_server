@@ -511,3 +511,14 @@ function compareValues(left, right) {
   if (left > right) return 1;
   return 0;
 }
+
+test('verified references are bound to the original merchant, amount and order', async () => {
+  const { verificationBelongsToOrder, pendingMatchesPayment } = await import('../server/handlers/_merchant_verification.js');
+  const website = { _id: new ObjectId() };
+  const verification = { websiteId: website._id, amount: 400, order_id: 'order-1' };
+  assert.equal(verificationBelongsToOrder(verification, website, 400, 'order-1'), true);
+  assert.equal(verificationBelongsToOrder(verification, website, 400, 'order-2'), false);
+  assert.equal(verificationBelongsToOrder(verification, website, 500, 'order-1'), false);
+  assert.equal(verificationBelongsToOrder(verification, { _id: new ObjectId() }, 400, 'order-1'), false);
+  assert.equal(pendingMatchesPayment({ amount: 400, transaction_id: 'ABC', payer_number: '01700000000' }, { amount: 400, payer_number: '01700000000' }, { amount: 400, transactionId: 'XYZ' }), false);
+});

@@ -60,7 +60,13 @@ export function clientSmsPaymentFilter(clientId) {
   };
 }
 
-export async function findConflictingPendingMerchantVerification(db, website, transactionId, amount) {
+export function verificationBelongsToOrder(existing, website, amount, orderId) {
+  return String(existing?.websiteId || '') === String(website?._id || '')
+    && Number(existing?.amount) === Number(amount)
+    && String(existing?.order_id || '') === String(orderId || '');
+}
+
+export async function findConflictingPendingMerchantVerification(db, website, transactionId, amount, orderId) {
   const cleanTransactionId = normalizeMerchantTransactionId(transactionId);
   const cleanAmount = normalizeAmount(amount);
   if (!db || !website?._id || !cleanTransactionId || !cleanAmount) return null;
@@ -72,9 +78,7 @@ export async function findConflictingPendingMerchantVerification(db, website, tr
 
   if (!existing) return null;
 
-  const sameWebsite = String(existing.websiteId || '') === String(website._id || '');
-  const sameAmount = Number(existing.amount || 0).toFixed(2) === Number(cleanAmount).toFixed(2);
-  return sameWebsite && sameAmount ? null : existing;
+  return verificationBelongsToOrder(existing, website, cleanAmount, orderId) ? null : existing;
 }
 
 export async function upsertPendingMerchantVerification(options = {}) {
@@ -131,7 +135,7 @@ export async function upsertPendingMerchantVerification(options = {}) {
   request.match_key = matchKey;
 
   const result = await db.collection('merchant_verification_requests').findOneAndUpdate(
-    cleanTransactionId ? { transaction_id: cleanTransactionId } : { match_key: matchKey },
+    cleanTransactionId ? { transaction_id: cleanTransactionId, websiteId, amount: cleanAmount, order_id: request.order_id, status: { $in: ['pending', 'pending_sms', 'pending_review'] } } : { match_key: matchKey, status: { $in: ['pending', 'pending_sms', 'pending_review'] } },
     {
       $set: request,
       $setOnInsert: {
@@ -199,6 +203,7 @@ export async function autoApprovePendingMerchantVerification(db, payment, now = 
   const verificationTransactionId = reliableTransactionId || transactionId;
   const existing = await db.collection('payment_verifications').findOne({ transaction_id: verificationTransactionId });
   if (existing) {
+    if (!verificationBelongsToOrder(existing, { _id: pending.websiteId }, amount, pending.order_id)) return null;
     await markMerchantRequestVerified(db, pending, existing, now);
     return {
       status: 'already_verified',
@@ -401,7 +406,8 @@ export function paymentTimeWindow(now = new Date()) {
 
 export function pendingMatchesPayment(pending, payment, { amount, payerNumber, transactionId, now = new Date() } = {}) {
   if (Number(pending?.amount || 0).toFixed(2) !== Number(amount || payment?.amount || 0).toFixed(2)) return false;
-  if (transactionId && normalizeMerchantTransactionId(pending?.transaction_id) === transactionId) return true;
+  const expectedTransaction = normalizeMerchantTransactionId(pending?.transaction_id);
+  if (expectedTransaction) return Boolean(transactionId && expectedTransaction === transactionId);
   const cleanPendingPayer = normalizePayerNumber(pending?.payer_number);
   const cleanPaymentPayer = normalizePayerNumber(payerNumber || payment?.payer_number);
   if (!cleanPendingPayer || !cleanPaymentPayer || cleanPendingPayer !== cleanPaymentPayer) return false;
