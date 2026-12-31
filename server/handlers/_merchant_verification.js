@@ -60,7 +60,7 @@ export function clientSmsPaymentFilter(clientId) {
   };
 }
 
-export async function findConflictingPendingMerchantVerification(db, website, transactionId, amount) {
+export async function findConflictingPendingMerchantVerification(db, website, transactionId, amount, { strictCheckout = false, orderId = '', payerNumber = '' } = {}) {
   const cleanTransactionId = normalizeMerchantTransactionId(transactionId);
   const cleanAmount = normalizeAmount(amount);
   if (!db || !website?._id || !cleanTransactionId || !cleanAmount) return null;
@@ -74,7 +74,9 @@ export async function findConflictingPendingMerchantVerification(db, website, tr
 
   const sameWebsite = String(existing.websiteId || '') === String(website._id || '');
   const sameAmount = Number(existing.amount || 0).toFixed(2) === Number(cleanAmount).toFixed(2);
-  return sameWebsite && sameAmount ? null : existing;
+  const sameSecureCheckout = !(strictCheckout || existing.strictCheckout) ||
+    (String(existing.order_id || '') === String(orderId) && normalizePayerNumber(existing.payer_number) === normalizePayerNumber(payerNumber));
+  return sameWebsite && sameAmount && sameSecureCheckout ? null : existing;
 }
 
 export async function upsertPendingMerchantVerification(options = {}) {
@@ -85,6 +87,7 @@ export async function upsertPendingMerchantVerification(options = {}) {
     amount,
     payerNumber = '',
     paymentStartedAt = null,
+    strictCheckout = false,
     orderId = '',
     sellerName = '',
     buyerName = '',
@@ -121,6 +124,7 @@ export async function upsertPendingMerchantVerification(options = {}) {
     walletProvider: cleanString(walletProvider, 60).toLowerCase(),
     receiverNumber: cleanString(receiverNumber, 80).replace(/\D/g, ''),
     status: 'pending_sms',
+    strictCheckout: Boolean(strictCheckout),
     paymentStartedAt: startedAt,
     expiresAt,
     updatedAt: now
@@ -130,8 +134,11 @@ export async function upsertPendingMerchantVerification(options = {}) {
   const matchKey = cleanTransactionId || buildPendingMatchKey(websiteId, orderId, cleanPayerNumber, cleanAmount, startedAt);
   request.match_key = matchKey;
 
+  const requestFilter = cleanTransactionId
+    ? { transaction_id: cleanTransactionId, ...(strictCheckout ? { websiteId, order_id: request.order_id, payer_number: cleanPayerNumber, amount: cleanAmount, status: { $in: ['pending', 'pending_sms', 'pending_review'] } } : {}) }
+    : { match_key: matchKey };
   const result = await db.collection('merchant_verification_requests').findOneAndUpdate(
-    cleanTransactionId ? { transaction_id: cleanTransactionId } : { match_key: matchKey },
+    requestFilter,
     {
       $set: request,
       $setOnInsert: {
@@ -143,7 +150,7 @@ export async function upsertPendingMerchantVerification(options = {}) {
   );
 
   return unwrapMongoResult(result)
-    || await db.collection('merchant_verification_requests').findOne(cleanTransactionId ? { transaction_id: cleanTransactionId } : { match_key: matchKey });
+    || await db.collection('merchant_verification_requests').findOne(requestFilter);
 }
 
 export async function autoApprovePendingMerchantVerification(db, payment, now = new Date()) {
@@ -199,6 +206,7 @@ export async function autoApprovePendingMerchantVerification(db, payment, now = 
   const verificationTransactionId = reliableTransactionId || transactionId;
   const existing = await db.collection('payment_verifications').findOne({ transaction_id: verificationTransactionId });
   if (existing) {
+    if (pending.strictCheckout && (!existing.paymentId || existing.status !== 'verified' || String(existing.websiteId) !== String(pending.websiteId) || existing.order_id !== pending.order_id || normalizePayerNumber(existing.payer_number) !== payerNumber)) return null;
     await markMerchantRequestVerified(db, pending, existing, now);
     return {
       status: 'already_verified',
@@ -401,7 +409,9 @@ export function paymentTimeWindow(now = new Date()) {
 
 export function pendingMatchesPayment(pending, payment, { amount, payerNumber, transactionId, now = new Date() } = {}) {
   if (Number(pending?.amount || 0).toFixed(2) !== Number(amount || payment?.amount || 0).toFixed(2)) return false;
-  if (transactionId && normalizeMerchantTransactionId(pending?.transaction_id) === transactionId) return true;
+  const sameTransaction = transactionId && normalizeMerchantTransactionId(pending?.transaction_id) === transactionId;
+  if (pending?.strictCheckout && (!sameTransaction || String(transactionId).startsWith('AUTO-'))) return false;
+  if (sameTransaction && !pending?.strictCheckout) return true;
   const cleanPendingPayer = normalizePayerNumber(pending?.payer_number);
   const cleanPaymentPayer = normalizePayerNumber(payerNumber || payment?.payer_number);
   if (!cleanPendingPayer || !cleanPaymentPayer || cleanPendingPayer !== cleanPaymentPayer) return false;
