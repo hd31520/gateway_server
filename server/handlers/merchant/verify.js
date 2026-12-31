@@ -62,6 +62,10 @@ export default async function handler(req, res) {
     const walletProvider = cleanString(body.payment_method || body.paymentMethod || body.walletProvider || body.provider, 60).toLowerCase();
     const receiverNumber = cleanString(body.receiver_number || body.receiverNumber || body.merchant_number || body.merchantNumber, 80).replace(/\D/g, '');
     const manualAccept = body.manual === true || body.manual === 'true';
+    const strictCheckout = body.strict_checkout === true || body.strict_checkout === 'true';
+    if (strictCheckout && (manualAccept || !transactionId || transactionId.startsWith('AUTO-') || !payerNumber || !orderId)) {
+      return res.status(400).json({ success: false, error: 'Secure checkout requires an SMS transaction ID, sender number, and order reference' });
+    }
     const submittedDomain = normalizeDomain(body.domain);
     const checkoutReference = transactionId || buildCheckoutReference({ payerNumber, amount, orderId, paymentStartedAt });
 
@@ -94,6 +98,12 @@ export default async function handler(req, res) {
       return res.status(402).json({ success: false, error: 'Domain monthly payment is due' });
     }
 
+    if (strictCheckout && (!website.walletNumber || !website.walletProvider ||
+        String(website.walletProvider).toLowerCase() !== walletProvider ||
+        String(website.walletNumber).replace(/\D/g, '') !== receiverNumber)) {
+      return res.status(409).json({ success: false, error: 'Merchant receiving account changed. Do not send payment again' });
+    }
+
     if (submittedDomain && submittedDomain !== website.domain) {
       return res.status(403).json({ success: false, error: 'Domain does not match this API key' });
     }
@@ -107,10 +117,12 @@ export default async function handler(req, res) {
       : null;
     if (existing) {
       const sameWebsite = String(existing.websiteId) === String(website._id);
-      if (sameWebsite && Number(existing.amount) === amount) {
+      const strictMatch = !strictCheckout || (existing.status === 'verified' && existing.paymentId &&
+        existing.order_id === orderId && normalizePayerNumber(existing.payer_number) === payerNumber);
+      if (sameWebsite && Number(existing.amount) === amount && strictMatch) {
         return res.status(200).json({
           success: true,
-          status: 'already_verified',
+          status: strictCheckout ? 'verified' : 'already_verified',
           verification: {
             id: String(existing._id),
             transaction_id: existing.transaction_id,
@@ -127,7 +139,7 @@ export default async function handler(req, res) {
     }
 
     const conflictingPending = transactionId
-      ? await findConflictingPendingMerchantVerification(db, website, transactionId, amount)
+      ? await findConflictingPendingMerchantVerification(db, website, transactionId, amount, { strictCheckout, orderId, payerNumber })
       : null;
     if (conflictingPending) {
       return res.status(409).json({ success: false, error: 'This payment reference is already waiting for another verification' });
@@ -224,8 +236,9 @@ export default async function handler(req, res) {
         amount,
         payer_number: payerNumber,
         transaction_id: transactionId,
-        paymentStartedAt: paymentWindow.startedAt,
-        expiresAt: paymentWindow.expiresAt
+        paymentStartedAt: strictCheckout ? paymentStartedAt : paymentWindow.startedAt,
+        expiresAt: paymentWindow.expiresAt,
+        strictCheckout
       },
       item,
       { amount, payerNumber, transactionId, now }
@@ -264,7 +277,8 @@ export default async function handler(req, res) {
         transactionId,
         amount,
         payerNumber,
-        paymentStartedAt: paymentWindow.startedAt,
+        paymentStartedAt: strictCheckout ? paymentStartedAt : paymentWindow.startedAt,
+        strictCheckout,
         orderId,
         sellerName,
         buyerName,
@@ -325,6 +339,7 @@ export default async function handler(req, res) {
           websiteId: website._id,
           domain: website.domain,
           status: 'verified',
+          strictCheckout,
           paymentId: payment._id,
           verificationId: verification._id,
           transaction_id: checkoutReference || payment.transaction_id,
@@ -419,8 +434,11 @@ async function handleMerchantStatus(req, res) {
     }
 
     if (wantsConfig) {
+      if (!isWebsiteActive(website)) return res.status(402).json({ success: false, error: 'Merchant domain payment is due' });
+      if (!website.walletNumber || !website.walletProvider) return res.status(503).json({ success: false, error: 'Merchant payment account is not configured' });
       return res.status(200).json({
         success: true,
+        secureCheckout: true,
         domain: website.domain,
         merchantName: website.name || website.domain,
         walletProvider: website.walletProvider || 'bkash',
@@ -448,7 +466,8 @@ async function handleMerchantStatus(req, res) {
       : '';
     return res.status(200).json({
       success: true,
-      status: pending.status || 'pending_sms',
+      status: pending.strictCheckout && pending.status === 'verified' && (!verification?.paymentId || verification.status !== 'verified' || verification.order_id !== pending.order_id)
+        ? 'pending_sms' : pending.status || 'pending_sms',
       requestId: String(pending._id),
       message: pending.status === 'verified' ? 'Payment confirmed by Android SMS server.' : 'Waiting for matching Android SMS.',
       reason: pendingReason,
